@@ -7,6 +7,12 @@ presence.
 
 Verifies, for one signed file:
 
+  0. Nothing in the file is outside what was signed except the two
+     signature blocks: no mapping key is duplicated anywhere, and from the
+     top-level `release:` line to the end of the file there are exactly the
+     `release` and `cic_countersign` blocks, so the parsed document is the
+     parsed signed bytes plus those two keys. Inside the blocks only the
+     members the signer writes are accepted.
   1. `release.build_hash` matches the file's actual content -- the raw
      bytes BEFORE the top-level `release:` key, i.e. exactly what
      compute_build_hash (signing.py) hashed before the signature blocks
@@ -24,6 +30,16 @@ Verifies, for one signed file:
      embedded in `cic_countersign.authority.root_certificate` -- not
      just string-matched, but verified as a real X.509 signature
      (issuer's public key over the child certificate's TBS bytes).
+
+What success does NOT establish:
+
+  - CIC origin. The root certificate is the one carried in the file itself and
+    is not compared with any pinned anchor: a chain made up by whoever wrote
+    the file also verifies.
+  - Anything said by the unsigned members of the two blocks. `createdBy.name`,
+    `createdBy.email`, `authority.name`, `cic_countersign.workflow` and
+    `cic_countersign.ts` are covered by no signature: they are not evidence of
+    identity, of time or of how the file was produced.
 
 Deliberately OUT of scope (proposals/schema-registry's own documented
 gap, and #102's stated scope): certificate expiry/revocation, and the
@@ -98,6 +114,121 @@ def _signed_content_bytes(raw: bytes, path: Path) -> bytes:
             f"{path}: no top-level 'release:' key found -- file is not signed"
         )
     return raw[: m.start()]
+
+
+# The files signed under another envelope that this registry carries, by the
+# SHA-256 of their whole bytes. Only these may be reported as "not verifiable
+# here"; `release.envelope` is itself unsigned, so on its own it excuses nothing.
+OTHER_ENVELOPE_FILES = frozenset(
+    {
+        # general/primitives/cic-primitives/cic-primitives.v0.2.0-src2026.yaml
+        "955fab2d6d9638c773f29fbe97a3279f9f10b9539c4e3e79957df0acef9a57a6",
+    }
+)
+
+# The members the signer writes (signing.py, cic-countersign). Any other member
+# would be content that no signature covers.
+_BLOCK_MEMBERS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
+    (("release",), frozenset({"createdBy", "build_hash", "sign"})),
+    (("release", "createdBy"), frozenset({"name", "email", "certificate"})),
+    (
+        ("cic_countersign",),
+        frozenset({"authority", "signed_payload", "sign", "workflow", "ts"}),
+    ),
+    (
+        ("cic_countersign", "authority"),
+        frozenset({"name", "certificate", "root_certificate"}),
+    ),
+)
+
+
+def _require_known_block_members(doc: dict[object, object], path: Path) -> None:
+    """SignatureVerificationError if one of the signature blocks is not a mapping or
+    carries a member the signer does not write.
+    """
+    for keys, allowed in _BLOCK_MEMBERS:
+        node: object = doc
+        for key in keys:
+            node = node.get(key, {}) if isinstance(node, dict) else None
+        name = ".".join(keys)
+        if not isinstance(node, dict):
+            raise SignatureVerificationError(f"{path}: {name} is not a mapping")
+        unknown = sorted(str(k) for k in set(node) - allowed)
+        if unknown:
+            raise SignatureVerificationError(
+                f"{path}: unknown member(s) in {name}: {unknown}"
+            )
+
+
+def _repeated_key(root: yaml.Node | None) -> str | None:
+    """The first mapping key written twice anywhere under root, or None. It reads the
+    composed nodes as written, so keys brought in by a merge key do not count.
+    """
+    pending, visited = [root], set()
+    while pending:
+        node = pending.pop()
+        if node is None or id(node) in visited:
+            continue
+        visited.add(id(node))
+        if isinstance(node, yaml.SequenceNode):
+            pending.extend(node.value)
+        elif isinstance(node, yaml.MappingNode):
+            seen: set[tuple[str, str]] = set()
+            for key_node, value_node in node.value:
+                if isinstance(key_node, yaml.ScalarNode):
+                    key = (key_node.tag, key_node.value)
+                    if key in seen:
+                        return str(key_node.value)
+                    seen.add(key)
+                pending.extend((key_node, value_node))
+    return None
+
+
+def _load_unique(raw: bytes, context: str) -> object:
+    """The document parsed from raw; SignatureVerificationError if it does not parse or
+    repeats a key. Plain PyYAML keeps the last value of a repeated key, so a repeated key
+    silently replaces content that was signed.
+    """
+    try:
+        repeated = _repeated_key(yaml.compose(raw, Loader=yaml.SafeLoader))
+        document = yaml.safe_load(raw)
+    except yaml.YAMLError as e:
+        raise SignatureVerificationError(
+            f"{context}: does not parse as YAML: {e}"
+        ) from e
+    if repeated is not None:
+        raise SignatureVerificationError(f"{context}: duplicate key {repeated!r}")
+    return document
+
+
+def _require_only_signature_blocks(
+    raw: bytes, content: bytes, doc: dict[object, object], path: Path
+) -> None:
+    """SignatureVerificationError unless everything after the signed content is exactly
+    the release and cic_countersign blocks. Without this, bytes appended after the blocks
+    verify (the digest covers only what precedes `release:`) and appear in the parsed file.
+    """
+    allowed = {"release", "cic_countersign"}
+    tail = _load_unique(raw[len(content) :], f"{path}: signature blocks")
+    if not isinstance(tail, dict) or set(tail) != allowed:
+        found = (
+            sorted(map(str, tail)) if isinstance(tail, dict) else type(tail).__name__
+        )
+        raise SignatureVerificationError(
+            f"{path}: content after the signed bytes is not exactly the "
+            f"'release' and 'cic_countersign' blocks (found {found}) -- it is "
+            "covered by no signature"
+        )
+    signed = _load_unique(content, f"{path}: signed content") or {}
+    if (
+        not isinstance(signed, dict)
+        or allowed & set(signed)
+        or doc != {**signed, **tail}
+    ):
+        raise SignatureVerificationError(
+            f"{path}: the parsed file is not the signed content plus the two "
+            "signature blocks"
+        )
 
 
 def _decode_vault_signature(vault_sig: object, context: str) -> bytes:
@@ -214,10 +345,9 @@ def verify_release_signature(path: Path) -> None:
     "valid" signal, matching the rest of this codebase's fail-loud
     convention (e.g. tools.registrylib.signing.AlreadySignedError)."""
     raw = path.read_bytes()
-    try:
-        doc = yaml.safe_load(raw) or {}
-    except yaml.YAMLError as e:
-        raise SignatureVerificationError(f"{path}: does not parse as YAML: {e}") from e
+    doc = _load_unique(raw, str(path)) or {}
+    if not isinstance(doc, dict):
+        raise SignatureVerificationError(f"{path}: not a mapping")
 
     release = doc.get("release")
     countersign = doc.get("cic_countersign")
@@ -226,6 +356,12 @@ def verify_release_signature(path: Path) -> None:
     if not isinstance(countersign, dict):
         raise SignatureVerificationError(f"{path}: missing 'cic_countersign' block")
     if release.get("envelope") is not None:
+        if hashlib.sha256(raw).hexdigest() not in OTHER_ENVELOPE_FILES:
+            raise SignatureVerificationError(
+                f"{path}: release.envelope={release['envelope']!r} on a file that "
+                "is not one of the known other-envelope files -- it cannot be "
+                "verified here and is not excused from verification"
+            )
         raise UnsupportedSignatureEnvelopeError(
             f"{path}: release.envelope={release['envelope']!r} -- signed by a "
             "different tool under a different hash-boundary convention "
@@ -235,6 +371,8 @@ def verify_release_signature(path: Path) -> None:
         )
 
     content = _signed_content_bytes(raw, path)
+    _require_only_signature_blocks(raw, content, doc, path)
+    _require_known_block_members(doc, path)
     actual_hash = base64.b64encode(hashlib.sha256(content).digest()).decode()
     claimed_hash = release.get("build_hash")
     if claimed_hash != actual_hash:

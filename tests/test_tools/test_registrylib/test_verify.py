@@ -26,6 +26,11 @@ from tools.registrylib.verify import (
 REAL_SIGNED_FILE = Path("standards/yang/ietf-nat/ietf-nat.v0.1.0-src2026.yaml")
 
 
+KERNEL_BUNDLE = Path(
+    "general/primitives/cic-primitives/cic-primitives.v0.2.0-src2026.yaml"
+)
+
+
 def test_real_corpus_file_verifies():
     """The actual, already-signed ietf-nat.v0.1.0 must verify clean --
     proof this checks a real Vault+CICSourceCA signature, not just its
@@ -303,20 +308,116 @@ def test_key_rotation_prefix_vault_v2_is_accepted(tmp_path, chain):
     verify_release_signature(p)  # must not raise
 
 
-def test_unsupported_envelope_is_skipped_not_failed(tmp_path, chain):
-    """general/primitives/cic-primitives carries release.envelope: 2 from
-    a different signing tool -- verify_release_signature must raise the
-    distinguishable UnsupportedSignatureEnvelopeError, not a plain
-    SignatureVerificationError, so callers can bucket it as skipped."""
-    p = tmp_path / "bundle.yaml"
-    p.write_text(
-        "metadata:\n  name: X\nspec:\n  kind: bundle\n"
-        "release:\n  envelope: 2\n  build_hash: whatever\n  sign: vault:v1:whatever\n"
-        "cic_countersign:\n  authority: {}\n"
-    )
+def test_known_other_envelope_file_is_skipped_not_failed():
+    """The kernel bundle is signed by a different tool: it is reported as not
+    verifiable here, distinguishably, and it is still a verification failure for
+    a caller that only asks whether the file verified."""
     with pytest.raises(UnsupportedSignatureEnvelopeError):
-        verify_release_signature(p)
-    # and it IS a SignatureVerificationError too, for callers that only
-    # care about "did this verify" without caring about the reason
+        verify_release_signature(KERNEL_BUNDLE)
     with pytest.raises(SignatureVerificationError):
+        verify_release_signature(KERNEL_BUNDLE)
+
+
+def test_changed_other_envelope_file_is_not_excused(tmp_path):
+    p = tmp_path / "bundle.yaml"
+    p.write_bytes(KERNEL_BUNDLE.read_bytes() + b"\n")
+    with pytest.raises(SignatureVerificationError, match="not excused") as refused:
         verify_release_signature(p)
+    assert not isinstance(refused.value, UnsupportedSignatureEnvelopeError)
+
+
+@pytest.mark.parametrize("envelope", [b"2", b"3", b"null"])
+def test_adding_an_envelope_member_does_not_excuse_altered_content(
+    tmp_path, chain, envelope
+):
+    altered = _signed(chain).replace(b"YANGBlock", b"Altered!!", 1)
+    altered = altered.replace(
+        b"release:\n", b"release:\n  envelope: " + envelope + b"\n", 1
+    )
+    p = tmp_path / "schema.yaml"
+    p.write_bytes(altered)
+    with pytest.raises(SignatureVerificationError) as refused:
+        verify_release_signature(p)
+    assert not isinstance(refused.value, UnsupportedSignatureEnvelopeError)
+
+
+@pytest.mark.parametrize(
+    "after, member, block",
+    [
+        (b"release:\n", b"  extra: x\n", "release"),
+        (b"  createdBy:\n", b"    extra: x\n", "release.createdBy"),
+        (b"cic_countersign:\n", b"  extra: x\n", "cic_countersign"),
+        (b"  authority:\n", b"    extra: x\n", "cic_countersign.authority"),
+    ],
+)
+def test_rejects_unknown_member_inside_a_signature_block(
+    tmp_path, chain, after, member, block
+):
+    data = _signed(chain).replace(after, after + member, 1)
+    p = tmp_path / "schema.yaml"
+    p.write_bytes(data)
+    with pytest.raises(SignatureVerificationError, match=f"in {block}: "):
+        verify_release_signature(p)
+
+
+# ---- nothing outside the signed bytes except the two signature blocks ----
+
+_CONTENT = b"metadata:\n  name: X\nspec:\n  kind: YANGBlock\n"
+
+
+def _signed(chain, content: bytes = _CONTENT) -> bytes:
+    return _build_signed_file(
+        content,
+        chain["author_key"],
+        chain["author_cert"],
+        chain["authority_key"],
+        chain["authority_cert"],
+        chain["root_cert"],
+    )
+
+
+@pytest.mark.parametrize(
+    "appended, refusal",
+    [
+        (b"x_unsigned: {value: appended}\n", "not exactly"),
+        (b"spec: {kind: appended}\n", "duplicate key 'spec'"),
+        (b"release: {envelope: 2}\n", "duplicate key 'release'"),
+        (b"cic_countersign: {}\n", "duplicate key 'cic_countersign'"),
+        (b"<<: {extra: appended}\n", "not exactly"),
+        (b"---\nspec: {kind: appended}\n", "does not parse"),
+    ],
+)
+def test_rejects_content_appended_after_the_signature_blocks(
+    tmp_path, chain, appended, refusal
+):
+    p = tmp_path / "schema.yaml"
+    p.write_bytes(_signed(chain) + appended)
+    with pytest.raises(SignatureVerificationError, match=refusal) as refused:
+        verify_release_signature(p)
+    # a failure, never the "skipped" bucket
+    assert not isinstance(refused.value, UnsupportedSignatureEnvelopeError)
+
+
+def test_rejects_real_corpus_file_with_appended_content(tmp_path):
+    p = tmp_path / "appended.yaml"
+    p.write_bytes(REAL_SIGNED_FILE.read_bytes() + b"x_unsigned: appended\n")
+    with pytest.raises(SignatureVerificationError, match="not exactly"):
+        verify_release_signature(p)
+
+
+def test_rejects_duplicate_key_inside_the_signed_content(tmp_path, chain):
+    p = tmp_path / "schema.yaml"
+    p.write_bytes(_signed(chain, _CONTENT + b"spec: {kind: second}\n"))
+    with pytest.raises(SignatureVerificationError, match="duplicate key 'spec'"):
+        verify_release_signature(p)
+
+
+def test_merge_key_in_signed_content_still_verifies(tmp_path, chain):
+    content = (
+        b"root: &r {kind: A, other: 1}\n"
+        b"mid: {inner: &m {<<: *r, kind: B}}\n"
+        b"spec: {<<: *m, kind: C}\n"
+    )
+    p = tmp_path / "schema.yaml"
+    p.write_bytes(_signed(chain, content))
+    verify_release_signature(p)  # must not raise
