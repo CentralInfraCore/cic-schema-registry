@@ -7,6 +7,11 @@ presence.
 
 Verifies, for one signed file:
 
+  0. Nothing in the file is outside what was signed except the two
+     signature blocks: no mapping key is duplicated anywhere, and from the
+     top-level `release:` line to the end of the file there are exactly the
+     `release` and `cic_countersign` blocks, so the parsed document is the
+     parsed signed bytes plus those two keys.
   1. `release.build_hash` matches the file's actual content -- the raw
      bytes BEFORE the top-level `release:` key, i.e. exactly what
      compute_build_hash (signing.py) hashed before the signature blocks
@@ -98,6 +103,77 @@ def _signed_content_bytes(raw: bytes, path: Path) -> bytes:
             f"{path}: no top-level 'release:' key found -- file is not signed"
         )
     return raw[: m.start()]
+
+
+def _repeated_key(root: yaml.Node | None) -> str | None:
+    """The first mapping key written twice anywhere under root, or None. It reads the
+    composed nodes as written, so keys brought in by a merge key do not count.
+    """
+    pending, visited = [root], set()
+    while pending:
+        node = pending.pop()
+        if node is None or id(node) in visited:
+            continue
+        visited.add(id(node))
+        if isinstance(node, yaml.SequenceNode):
+            pending.extend(node.value)
+        elif isinstance(node, yaml.MappingNode):
+            seen: set[tuple[str, str]] = set()
+            for key_node, value_node in node.value:
+                if isinstance(key_node, yaml.ScalarNode):
+                    key = (key_node.tag, key_node.value)
+                    if key in seen:
+                        return str(key_node.value)
+                    seen.add(key)
+                pending.extend((key_node, value_node))
+    return None
+
+
+def _load_unique(raw: bytes, context: str) -> object:
+    """The document parsed from raw; SignatureVerificationError if it does not parse or
+    repeats a key. Plain PyYAML keeps the last value of a repeated key, so a repeated key
+    silently replaces content that was signed.
+    """
+    try:
+        repeated = _repeated_key(yaml.compose(raw, Loader=yaml.SafeLoader))
+        document = yaml.safe_load(raw)
+    except yaml.YAMLError as e:
+        raise SignatureVerificationError(
+            f"{context}: does not parse as YAML: {e}"
+        ) from e
+    if repeated is not None:
+        raise SignatureVerificationError(f"{context}: duplicate key {repeated!r}")
+    return document
+
+
+def _require_only_signature_blocks(
+    raw: bytes, content: bytes, doc: dict[object, object], path: Path
+) -> None:
+    """SignatureVerificationError unless everything after the signed content is exactly
+    the release and cic_countersign blocks. Without this, bytes appended after the blocks
+    verify (the digest covers only what precedes `release:`) and appear in the parsed file.
+    """
+    allowed = {"release", "cic_countersign"}
+    tail = _load_unique(raw[len(content) :], f"{path}: signature blocks")
+    if not isinstance(tail, dict) or set(tail) != allowed:
+        found = (
+            sorted(map(str, tail)) if isinstance(tail, dict) else type(tail).__name__
+        )
+        raise SignatureVerificationError(
+            f"{path}: content after the signed bytes is not exactly the "
+            f"'release' and 'cic_countersign' blocks (found {found}) -- it is "
+            "covered by no signature"
+        )
+    signed = _load_unique(content, f"{path}: signed content") or {}
+    if (
+        not isinstance(signed, dict)
+        or allowed & set(signed)
+        or doc != {**signed, **tail}
+    ):
+        raise SignatureVerificationError(
+            f"{path}: the parsed file is not the signed content plus the two "
+            "signature blocks"
+        )
 
 
 def _decode_vault_signature(vault_sig: object, context: str) -> bytes:
@@ -214,10 +290,9 @@ def verify_release_signature(path: Path) -> None:
     "valid" signal, matching the rest of this codebase's fail-loud
     convention (e.g. tools.registrylib.signing.AlreadySignedError)."""
     raw = path.read_bytes()
-    try:
-        doc = yaml.safe_load(raw) or {}
-    except yaml.YAMLError as e:
-        raise SignatureVerificationError(f"{path}: does not parse as YAML: {e}") from e
+    doc = _load_unique(raw, str(path)) or {}
+    if not isinstance(doc, dict):
+        raise SignatureVerificationError(f"{path}: not a mapping")
 
     release = doc.get("release")
     countersign = doc.get("cic_countersign")
@@ -235,6 +310,7 @@ def verify_release_signature(path: Path) -> None:
         )
 
     content = _signed_content_bytes(raw, path)
+    _require_only_signature_blocks(raw, content, doc, path)
     actual_hash = base64.b64encode(hashlib.sha256(content).digest()).decode()
     claimed_hash = release.get("build_hash")
     if claimed_hash != actual_hash:

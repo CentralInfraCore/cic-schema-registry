@@ -320,3 +320,66 @@ def test_unsupported_envelope_is_skipped_not_failed(tmp_path, chain):
     # care about "did this verify" without caring about the reason
     with pytest.raises(SignatureVerificationError):
         verify_release_signature(p)
+
+
+# ---- nothing outside the signed bytes except the two signature blocks ----
+
+_CONTENT = b"metadata:\n  name: X\nspec:\n  kind: YANGBlock\n"
+
+
+def _signed(chain, content: bytes = _CONTENT) -> bytes:
+    return _build_signed_file(
+        content,
+        chain["author_key"],
+        chain["author_cert"],
+        chain["authority_key"],
+        chain["authority_cert"],
+        chain["root_cert"],
+    )
+
+
+@pytest.mark.parametrize(
+    "appended, refusal",
+    [
+        (b"x_unsigned: {value: appended}\n", "not exactly"),
+        (b"spec: {kind: appended}\n", "duplicate key 'spec'"),
+        (b"release: {envelope: 2}\n", "duplicate key 'release'"),
+        (b"cic_countersign: {}\n", "duplicate key 'cic_countersign'"),
+        (b"<<: {extra: appended}\n", "not exactly"),
+        (b"---\nspec: {kind: appended}\n", "does not parse"),
+    ],
+)
+def test_rejects_content_appended_after_the_signature_blocks(
+    tmp_path, chain, appended, refusal
+):
+    p = tmp_path / "schema.yaml"
+    p.write_bytes(_signed(chain) + appended)
+    with pytest.raises(SignatureVerificationError, match=refusal) as refused:
+        verify_release_signature(p)
+    # a failure, never the "skipped" bucket
+    assert not isinstance(refused.value, UnsupportedSignatureEnvelopeError)
+
+
+def test_rejects_real_corpus_file_with_appended_content(tmp_path):
+    p = tmp_path / "appended.yaml"
+    p.write_bytes(REAL_SIGNED_FILE.read_bytes() + b"x_unsigned: appended\n")
+    with pytest.raises(SignatureVerificationError, match="not exactly"):
+        verify_release_signature(p)
+
+
+def test_rejects_duplicate_key_inside_the_signed_content(tmp_path, chain):
+    p = tmp_path / "schema.yaml"
+    p.write_bytes(_signed(chain, _CONTENT + b"spec: {kind: second}\n"))
+    with pytest.raises(SignatureVerificationError, match="duplicate key 'spec'"):
+        verify_release_signature(p)
+
+
+def test_merge_key_in_signed_content_still_verifies(tmp_path, chain):
+    content = (
+        b"root: &r {kind: A, other: 1}\n"
+        b"mid: {inner: &m {<<: *r, kind: B}}\n"
+        b"spec: {<<: *m, kind: C}\n"
+    )
+    p = tmp_path / "schema.yaml"
+    p.write_bytes(_signed(chain, content))
+    verify_release_signature(p)  # must not raise
