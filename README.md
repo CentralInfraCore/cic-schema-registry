@@ -98,18 +98,32 @@ make registry.validate   # base-chain coverage + verzió-evolúció — valódi,
 
 ### Aláírás-ellenőrzés (2026-12-05, `main@bc87596`, csak olvasás)
 
+Két külön módszer, két külön eredmény; a számok nem adhatók össze azonos erősségű állításként.
+
+**A) 89 fájlonkénti rekord** — a `tools/registrylib/verify.py` és egy tőle külön megírt ellenőrzés:
+
 | Mit számol | Eredmény |
 |---|---:|
-| release-blokkal rendelkező rekord | 90 |
-| tartalmilag integráns (a `build_hash` egyezik) | 90 |
-| kriptográfiailag helyes szerzői aláírás | 90 |
-| helyes ellenjegyzés, az ellenjegyző tanúsítványa a **fájlban hordozott** gyökérig láncolva | 90 |
-| elfogadott bizalmi policy szerinti admisszió | **nem minősíthető** (a Root CA elfogadása HOLD) |
+| release-blokkal rendelkező, fájlonkénti rekord | 89 |
+| tartalmilag integráns (a `build_hash` egyezik) | 89 |
+| kriptográfiailag helyes szerzői aláírás (a fájlban hordozott tanúsítvánnyal) | 89 |
+| helyes ellenjegyzés, az ellenjegyző tanúsítványa a **fájlban hordozott** gyökérig láncolva | 89 |
 
-89 rekordot a `tools/registrylib/verify.py` (és tőle külön megírt, azonos ellenőrzés), az envelope-2 bundle-t a
-`cic-primitives` `verify-release` parancsa ellenőrzött. **Nem ellenőrzött:** a szerzői tanúsítvány kibocsátói lánca, a
-visszavonás, az aláírás időpontja (az időbélyeg aláíratlan). A 89 fájlonkénti rekord szerzői tanúsítványa
-**2026-12-31-én lejár**. A belső konzisztencia nem bizalom: külső horgony nélkül minden tanúsítvány önállítás.
+**B) 1 envelope-2 kernel bundle** (`general/primitives/cic-primitives/cic-primitives.v0.2.0-src2026.yaml`) — a fenti
+ellenőrzők ezt a formát nem kezelik; a `cic-primitives` `tools/compiler.py verify-release` parancsa:
+
+- a `primitives/@v0.2.0` tag fáján (`960ee0f`; a tag `release/cic-primitives-v0.2.0.yaml` fájlja bájtra azonos a bundle-lel):
+  séma, `build_hash`, 13 forrásfájl `meta_hash`-e, release-aláírás, fejlesztői vállalás aláírása, CIC ellenjegyzés a
+  `build_hash` felett, az ellenjegyző tanúsítványa a bundle-ben hordozott gyökérig: **rendben**;
+- az eredmény **belső konzisztencia**: külső bizalmi horgony nem volt megadva, és a fejlesztői vállalás nem a bundle
+  része, hanem a mellette utazó `commitment.yaml`; `--strict` módban a parancs emiatt **elutasít**;
+- a mai `devel` fáján (`3a9412a`) 13 forrásfájlból 5 `meta_hash`-e eltér (a források a kiadás óta változtak): nem strict
+  módban figyelmeztetés.
+
+**Mindkét csoportra:** az elfogadott bizalmi policy szerinti admisszió **nem minősíthető** (a Root CA elfogadása HOLD).
+**Nem ellenőrzött:** a szerzői tanúsítvány kibocsátói lánca külső horgonyig, a visszavonás, az aláírás időpontja (az
+időbélyeg aláíratlan). A 89 fájlonkénti rekord szerzői tanúsítványa **2026-12-31-én lejár**. A belső konzisztencia nem
+bizalom: külső horgony nélkül minden tanúsítvány önállítás.
 
 Integrációs mérés: a két publikált NetworkSpace séma (`9560122`) a 2026-12-05-i technológiai PoC baseline része,
 **szintetikus** bizalmi környezetben
