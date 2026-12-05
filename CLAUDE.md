@@ -62,7 +62,21 @@ Amíg ez nincs meg, ne tegyél tényállításokat a registry állapotáról.
 
 ---
 
+## Aktuális számok (2026-12-05, `main@bc87596`)
+
+90 release-blokkos rekord: `general/` 40 (20 könyvtár, köztük az envelope-2 kernel bundle), `standards/` 48 (12),
+`providers/` 2 (`oracle-cloud/network`: NetworkSpace, Subnet). A 89 fájlonkénti rekord aláírása és ellenjegyzése
+kriptográfiailag helyes a fájlban hordozott tanúsítványokkal; az envelope-2 kernel bundle-t külön eszköz ellenőrizte, és
+csak belső konzisztenciát igazolt. Elfogadott bizalmi horgony szerinti admisszió nincs (HOLD). A módszerek és a
+határok a `README.md` „Aláírás-ellenőrzés” szakaszában. Az alábbi, 2026-09-16-i szakasz **történeti**: a számai
+(30 könyvtár, 52 fájl, üres `providers/`) nem érvényesek.
+
+---
+
 ## Jelenlegi, valódi állapot (2026-09-16-i frissítés)
+
+> A szakasz **számai történetiek** (lásd fent az aktuális számokat); az eszközök ismert réseit a 2026-12-05-i mérés nem
+> ellenőrizte újra.
 
 30 séma-könyvtár (`general/`: 18, `standards/yang/`: 12), 52 tartalmi
 fájl (verziók összesen), `providers/` még mindig üres (`.gitkeep` only —
