@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CLI entrypoint for the registry-specific checks (proposals/schema-registry).
 
-Six independent checks, all driven purely by walking general/standards/
+Seven independent checks, all driven purely by walking general/standards/
 providers — no committed index:
 
 1. schema evolution — within each schema's own directory, every step from
@@ -57,6 +57,12 @@ providers — no committed index:
    surface rules must also hold valid CertPattern strings
    (tools/registrylib/certpattern.py).
 
+7. policy-change verification (security-fix PATCH exception, V-1..V-7) -- a change
+   of `spec.policy_surface` between two content versions was never examined by
+   the checks above; it is verified here (tools/registrylib/policy_change.py).
+   Flags: --base-ref=REF (finding independence), --allow-unsigned-finding
+   (test/preparation mode only).
+
 This does NOT replace `tools/compiler.py validate` (the inherited, bundle-
 oriented meta-schema check) — it is additive, and is not yet wired into
 `make validate`. See CLAUDE.md "Jelenlegi, valódi állapot".
@@ -81,6 +87,7 @@ from .registrylib.coverage import (
 )
 from .registrylib.identity import build_type_index, iter_schema_dirs, parse_pin
 from .registrylib.paths import list_versions, resolve_pin
+from .registrylib.policy_change import check_marking_fields, check_policy_changes
 from .registrylib.verify import (
     SignatureVerificationError,
     UnsupportedSignatureEnvelopeError,
@@ -617,6 +624,49 @@ def check_certpattern_lists(registry_root: Path) -> tuple[list[str], list[str]]:
     return problems, skipped
 
 
+def _verify_finding_signature(path: Path) -> None:
+    """Verify a finding file's release/countersign blocks (the registry's own
+    per-file verifier); a failure is raised as ValueError for the policy check."""
+    try:
+        verify_release_signature(path)
+    except SignatureVerificationError as e:
+        raise ValueError(str(e)) from e
+
+
+def check_policy_change_steps(
+    registry_root: Path,
+    *,
+    base_ref: str | None = None,
+    allow_unsigned_finding: bool = False,
+) -> tuple[list[str], list[str]]:
+    """Security-fix PATCH exception (V-1..V-7, tools/registrylib/policy_change.py).
+
+    A change of `spec.policy_surface` between two content versions is verified
+    here: the PATCH exception demands the marking, a provably and strictly
+    narrower rule, equality with the intent of an authenticated, accepted
+    security finding, and an otherwise untouched release. `base_ref` (a git ref,
+    e.g. origin/main) additionally proves the finding is not introduced by the
+    same change; `allow_unsigned_finding` is a test/preparation mode only.
+    """
+    problems, skipped = check_policy_changes(
+        registry_root,
+        iter_schema_dirs,
+        base_ref=base_ref,
+        require_signed_finding=not allow_unsigned_finding,
+        verify_signature=_verify_finding_signature,
+    )
+    problems += check_marking_fields(registry_root, iter_schema_dirs)
+    return problems, skipped
+
+
+def _parse_base_ref(argv: list[str]) -> str | None:
+    """--base-ref=REF -- the git ref the policy-change check compares findings to."""
+    for arg in argv:
+        if arg.startswith("--base-ref="):
+            return arg.split("=", 1)[1] or None
+    return None
+
+
 def _parse_min_schemas(argv: list[str]) -> int:
     """--min-schemas=N — a floor on how many schema directories this run
     must have scanned, so an accidentally-empty or broken checkout (wrong
@@ -633,12 +683,14 @@ def _parse_min_schemas(argv: list[str]) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Run every registry check (evolution, -src year identity, base references, YANG
-    extends, release signatures, certificate patterns) under
+    extends, release signatures, certificate patterns, policy changes) under
     general/standards/providers; return 1 when fewer schemas than --min-schemas were
     found or any check reports a problem.
     """
     argv = sys.argv[1:] if argv is None else argv
     min_schemas = _parse_min_schemas(argv)
+    base_ref = _parse_base_ref(argv)
+    allow_unsigned_finding = "--allow-unsigned-finding" in argv
 
     registry_root = Path.cwd()
     schema_dirs = list(iter_schema_dirs(registry_root))
@@ -663,6 +715,9 @@ def main(argv: list[str] | None = None) -> int:
     extends_problems, extends_skipped = check_yang_extends(registry_root)
     signature_problems, signature_skipped = check_release_signatures(registry_root)
     certpattern_problems, certpattern_skipped = check_certpattern_lists(registry_root)
+    policy_problems, policy_skipped = check_policy_change_steps(
+        registry_root, base_ref=base_ref, allow_unsigned_finding=allow_unsigned_finding
+    )
     problems = (
         evolution_problems
         + src_year_problems
@@ -670,6 +725,7 @@ def main(argv: list[str] | None = None) -> int:
         + extends_problems
         + signature_problems
         + certpattern_problems
+        + policy_problems
     )
     skipped = (
         evolution_skipped
@@ -678,6 +734,7 @@ def main(argv: list[str] | None = None) -> int:
         + extends_skipped
         + signature_skipped
         + certpattern_skipped
+        + policy_skipped
     )
 
     if skipped:
