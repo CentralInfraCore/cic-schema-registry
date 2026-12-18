@@ -1,0 +1,198 @@
+# Egy SubnetOracleCloud (cic:network:SubnetOracleCloud@v0.1.0) mező-szintű megfeleltetése az OCI Subnet (core.Subnet)
+# GetSubnet-válaszára. Harmadik worked example a NetworkSpaceOracleCloud és a StorageResourceOracleCloud mellett.
+#
+# #134 (thead17) továbbra is érvényes: ez a fájl DOKUMENTÁCIÓS KONVENCIÓ, nincs meta-séma, a registry_validate/coverage.py nem
+# olvassa. A `rule:` kulcsok a tools/registrylib/correspondence.py TESZT-célú szókészletéből valók (új: `invert`, lásd a
+# `public_access` leképezését). A fájlt a tests/test_tools/test_registrylib/test_correspondence_subnet.py ellenőrzi a
+# szerkezetre és az aláírt sémához való illeszkedésre; valós GetSubnet-válaszból vett fixture NINCS (lásd gaps).
+---
+metadata:
+  name: SubnetOracleCloudCorrespondence
+  version: v0.1.dev
+  description: >
+    Mit jelent a SubnetOracleCloud egy mezője az OCI Subnet-en, és hogyan kell az OCI-oldali megfigyelt állapotból (az OCI modul
+    normalizálásának kimenete: effective_config + state + coverage, OCI-nevekkel) a registry-oldali megfigyelt állapotot
+    előállítani.
+
+    Szabályok (ugyanazok, mint a NetworkSpaceOracleCloud megfeleltetésénél):
+      - A registry-mező coverage-e a forrásmezőé (`coverage_from`); a megfeleltetés NEM javít a coverage-en. Ha a forrás nem
+        `observed`, a registry-mezőnek nincs értéke, csak a coverage-e.
+      - A `tags` elemszintű útvonalai (`/tags/{key=K}/value`) a szándék kulcsaira képződnek, a `freeformTags` coverage-ével.
+      - A lifecycle-leképezésnek nincs néma alapértéke: ami nincs a táblában, `unknown`.
+      - Provider-oldali mezők, amiknek nincs sémamezője, kifejezetten `unmapped_provider_fields`-ben vannak; sémamezők, amiknek
+        ebben a szeletben nincs értékük, `unmapped_schema_fields`-ben. Semmi nincs "elfelejtve".
+
+    A Subnet és az Instance kapcsolata (az Instance `subnetId`-ja) NEM ennek a fájlnak a tárgya: az az Instance megfigyelésének
+    kérdése, és a modul az Instance-on `input-only` mezőként kezeli.
+  owner: Gabor Zoltan Sinko
+  tags:
+    - provider-correspondence
+    - network
+    - oracle-cloud
+  # Szándékosan NINCS `validatedBy` — ugyanazért, mint a NetworkSpaceOracleCloud megfelelésénél: `kind: ProviderCorrespondence`
+  # nincs a grammar által ismert kind-ok között, semmi nem ellenőrzi ezt a fájlt a registry validátorában.
+
+spec:
+  kind: ProviderCorrespondence
+  provider: oracle-cloud
+  canonical: "cic:network:SubnetOracleCloud@v0.1.0"
+  provider_resources:
+    - core.Subnet
+
+  # Az OCI-oldali bemenet alakja (az oracle modul normalizálása): három rész.
+  observed_input:
+    effective_config: "a módosítható/létrehozáskor megadott mezők, ahogy a GetSubnet visszaadja (cidrBlock, dnsLabel, ...)"
+    state: "provider-számított mezők (id, lifecycleState, virtualRouterIp, ...)"
+    coverage: "OCI-útvonal -> observed|absent|unobserved|unknown (pl. /cidrBlock)"
+
+  mappings:
+
+    # ── ConfigSurface ───────────────────────────────────────────────────────
+    - target: config_surface.network_space_ref
+      kind: composition
+      note: >
+        A séma leírása szerint az OCI Subnet.vcnId-vel "közvetlen". Ez ellentmond a `cic-reference` jelentésének: annak az
+        értéke a cél `logical_id`-ja (`cic:{domain}:{backend}:{provider}:{location}:{id}`), a `vcnId` viszont a nyers OCID.
+        A logical_id a szolgáltatói koordinátákból (backend, provider, régió) és a `vcnId`-ból állna össze, a régió a
+        realization context-ből jön, nem a GetSubnet válaszából. Ez nem egy rule-lal kifejezhető átalakítás, ezért itt
+        összetett (composition) és nincs rule-ja; a hivatkozás feloldása a környezet dolga, nem az Engine-é. Lásd gaps[0].
+
+    - target: config_surface.cidr_block
+      kind: direct
+      rule: direct
+      source: {side: effective_config, field: cidrBlock}
+      coverage_from: /cidrBlock
+      note: az OCI Subnet.cidrBlock; az `ipv4CidrBlocks` (több blokk) ebben a szeletben nincs leképezve (unmapped_provider_fields).
+
+    - target: config_surface.availability_zone
+      kind: direct
+      rule: direct
+      source: {side: effective_config, field: availabilityDomain}
+      coverage_from: /availabilityDomain
+      note: >
+        Egy regionális subnetnek nincs availabilityDomain-je. Hogy a hiány `absent` (authoritatív) vagy `unobserved`, azt a
+        megfigyelés szolgáltatói szabályai döntik el, nem ez a fájl; Subnetre ma nincs ilyen szabály (lásd gaps).
+
+    - target: config_surface.public_access
+      kind: transform
+      rule: invert
+      source: {side: effective_config, field: prohibitPublicIpOnVnic}
+      coverage_from: /prohibitPublicIpOnVnic
+      note: >
+        INVERTÁLT polaritás: public_access true == prohibitPublicIpOnVnic false. A mező KIZÁRÓLAG a publikus IP kiosztását
+        fedi, nem a tényleges internet-elérést (azt a prohibitInternetIngress, a route table és a security list adja, lásd
+        gaps). Egy `true` public_access ezért nem jelent elérhetőséget.
+
+    - target: config_surface.dns_label
+      kind: direct
+      rule: direct
+      source: {side: effective_config, field: dnsLabel}
+      coverage_from: /dnsLabel
+      note: az OCI `dnsLabel` hiánya "nincs beállítva", de csak szolgáltatói szabály alapján `absent`; e nélkül `unobserved`.
+
+    - target: config_surface.tags
+      kind: transform
+      rule: map_to_list
+      source: {side: effective_config, field: freeformTags}
+      key_field: key
+      value_field: value
+      coverage_from: /freeformTags
+      coverage_elements:
+        template: "/tags/{key=<key>}/value"
+        intent_field: tags
+        intent_key: key
+      note: >
+        freeformTags (map) -> [{key, value}] kulcs szerint rendezve. A definedTags (névtér.kulcs) ebben a szeletben nincs
+        leképezve (lásd unmapped_provider_fields).
+
+    # ── StateSurface ────────────────────────────────────────────────────────
+    - target: state_surface.lifecycle_state
+      kind: transform
+      rule: value_map
+      source: {side: state, field: lifecycleState}
+      value_map:
+        PROVISIONING: pending
+        AVAILABLE: available
+        UPDATING: unknown
+        TERMINATING: deleting
+        TERMINATED: deleted
+      default: unknown
+      note: >
+        kisbetűs séma-enum <- nagybetűs OCI-érték; az UPDATING-nek nincs megfelelője (gaps[1]). A tábla az OCI Subnet
+        értékkészletének ismert tagjait nevezi meg; ami nincs benne, `unknown`.
+
+    - target: state_surface.available_ip_count
+      kind: composition
+      note: >
+        Nincs direkt OCI Subnet mező. A séma maga is DERIVED/COMPOSITION-nek írja le (az adapter felelőssége egy másik
+        forrásból összeállítani); ebben a szeletben nincs megfigyelve.
+
+  # Sémamezők, amiknek ebben a szeletben nincs értékük (a `mappings`-ben `composition`).
+  unmapped_schema_fields:
+    - config_surface.network_space_ref
+    - state_surface.available_ip_count
+
+  # OCI Subnet-mezők (a modul core/subnet sémájából), amiknek nincs sémamezőjük a SubnetOracleCloud v0.1.0-ban.
+  unmapped_provider_fields:
+    - {field: id, note: "a Subnet OCID-ja: a binding_surface kulcsa (`id`), nem config/state mező"}
+    - {field: vcnId, note: "a network_space_ref összetett leképezésének forrása; nem direkt mező (gaps[0])"}
+    - {field: compartmentId, note: "nincs sémamező; az OCI-n kötelező a létrehozáskor. Lásd gaps[2]"}
+    - {field: displayName, note: "nincs sémamező. Lásd gaps[2]"}
+    - {field: definedTags, note: "névtér.kulcs szerkezetű címkék; a sémában csak a szabad címke (tags) van"}
+    - {field: ipv4CidrBlocks, note: "több IPv4 blokk; a sémában egyetlen cidr_block van"}
+    - {field: ipv6CidrBlock, note: "IPv6; nincs sémamező"}
+    - {field: ipv6CidrBlocks, note: "IPv6; nincs sémamező"}
+    - {field: ipv6VirtualRouterIp, note: "IPv6 virtuális router; nincs sémamező"}
+    - {field: virtualRouterIp, note: "provider-számított; nem konfiguráció"}
+    - {field: virtualRouterMac, note: "provider-számított; nem konfiguráció"}
+    - {field: subnetDomainName, note: "provider-számított DNS-név; nem konfiguráció"}
+    - {field: timeCreated, note: "audit-mező, nem konfiguráció"}
+    - {field: routeTableId, note: "a hálózati útválasztás alapja; nincs sémamező. Lásd gaps[3]"}
+    - {field: securityListIds, note: "a forgalomszűrés alapja; nincs sémamező. Lásd gaps[3]"}
+    - {field: dhcpOptionsId, note: "DHCP-opciók hozzárendelése; nincs sémamező. Lásd gaps[3]"}
+    - {field: prohibitInternetIngress, note: "a nyilvános internetről érkező forgalom tiltása; nincs sémamező. Lásd gaps[3]"}
+
+  # Ismert hiányok a sémában vagy a megfigyelésben (a v0.1.0 alá van írva; módosítása új verzió + aláírás, ezért itt csak jelezzük).
+  gaps:
+    - id: network-space-ref-format
+      what: >
+        A séma szerint a `network_space_ref` az OCI vcnId-vel "közvetlen", a mező viszont `cic-reference`, amelynek értéke a
+        cél logical_id-ja. A két állítás nem igaz egyszerre.
+      proposal: >
+        Új sémaverzió, amely a leírást a `cic-reference` jelentéséhez igazítja; addig a leképezés composition, és a
+        hivatkozás értékét a környezet állítja össze a realization context-ből és a vcnId-ből.
+    - id: lifecycle-updating
+      what: >
+        Az OCI Subnet lifecycleState értékei között az UPDATING a séma `lifecycle_state` enumjában (pending|available|
+        deleting|deleted|unknown) nem nevezhető meg.
+      proposal: >
+        Új sémaverzió `updating` taggal az enumban, aláírással; addig az UPDATING -> `unknown`, ami a verdiktben
+        UNOBSERVED-et ad, nem CONFORMANT-ot.
+    - id: compartment-and-display-name
+      what: >
+        A `compartmentId` az OCI-n kötelező mező, a `displayName` az egyetlen ember által olvasható név; a sémának egyik sincs
+        config_surface mezője, így a szándék nem tudja kifejezni, és a megfigyelés sem hasonlítható hozzá.
+      proposal: >
+        Új sémaverzió `compartment_id` és `display_name` config mezőkkel; addig provider-oldali, szándékon kívüli mezők.
+    - id: routing-and-reachability
+      what: >
+        A routeTableId, a securityListIds, a dhcpOptionsId és a prohibitInternetIngress módosítható OCI-mezők, amelyek a
+        tényleges elérhetőséget döntik el. A sémában nincsenek, és a `public_access` csak a publikus IP kiosztását fedi.
+        Egy intent ezért nem tud állítást tenni arra, hogy a subnet NEM érhető el (vagy elérhető), és a megfigyelt eltérés
+        ezekben a mezőkben nem látszik drift-ként.
+      proposal: >
+        A privát Instance alap hatókörben nem igényli; a külső elérhetőség növekménye új mezőket vagy külön Kindot kér.
+        Külön tulajdonosi döntés.
+    - id: subnet-coverage-rules
+      what: >
+        A megfigyelés `absent` levezetése szolgáltatói szabályokon áll, amelyeket adatként, digesttel pinelve adnak. A
+        szabályok ma csak a VCN-re léteznek (cic:network:vcn: dnsLabel); a Subnet hiányzó mezői (availabilityDomain, dnsLabel,
+        tags) ezért `unobserved`/`unknown` maradnak, nem `absent`.
+      proposal: "Szabályok a cic:network:subnet Kindra a modul és a Relay oldalán (külön csomag), mérés után."
+    - id: no-subnet-fixture
+      what: >
+        Nincs valós GetSubnet-válaszból vett fixture, ezért a leképezés viselkedését nem lehet valós válasz ellen futtatni; a
+        teszt a szerkezetet és a sémához való illeszkedést ellenőrzi, a viselkedést csak szintetikus bemenettel.
+      proposal: >
+        Fixture a Subnet valós, aláírt megfigyeléséből (a modul `observe` Subnetre valós OCI ellen igazolt), a tulajdonos
+        által megnyitott evidencia-tárból, külön engedéllyel.
