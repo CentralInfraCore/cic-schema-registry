@@ -1,0 +1,214 @@
+# Egy ComputeResourceOracleCloud (cic:compute:ComputeResourceOracleCloud@v0.1.dev) mező-szintű megfeleltetése az OCI Compute Instance
+# (core.Instance) GetInstance-válaszára. Negyedik worked example a NetworkSpaceOracleCloud, a StorageResourceOracleCloud és a
+# SubnetOracleCloud mellett.
+#
+# #134 (thead17) továbbra is érvényes: ez a fájl DOKUMENTÁCIÓS KONVENCIÓ, nincs meta-séma, a registry_validate/coverage.py nem
+# olvassa. A `rule:` kulcsok a tools/registrylib/correspondence.py TESZT-célú szókészletéből valók. A fájlt a
+# tests/test_tools/test_registrylib/test_correspondence_compute.py ellenőrzi a szerkezetre és a sémához való illeszkedésre.
+#
+# A SÉMA EGYELŐRE MUNKAPÉLDÁNY (compute-resource.yaml, nincs `-src<év>` kiadás): az aláírt kiadás tanúsítványt használó lépés, a
+# tulajdonos külön döntése. A megfeleltetés ezért a munkapéldányhoz illeszkedik, és a `canonical` verziója `v0.1.dev`.
+---
+metadata:
+  name: ComputeResourceOracleCloudCorrespondence
+  version: v0.1.dev
+  description: >
+    Mit jelent a ComputeResourceOracleCloud egy mezője az OCI Instance-on, és hogyan kell az OCI-oldali megfigyelt állapotból (az
+    OCI modul normalizálásának kimenete: effective_config + state + coverage, OCI-nevekkel) a registry-oldali megfigyelt
+    állapotot előállítani.
+
+    Szabályok (ugyanazok, mint a Subnet megfeleltetésénél):
+      - A registry-mező coverage-e a forrásmezőé (`coverage_from`); a megfeleltetés NEM javít a coverage-en.
+      - A lifecycle-leképezésnek nincs néma alapértéke: ami nincs a táblában, `unknown`.
+      - Provider-oldali mezők, amiknek nincs sémamezője, kifejezetten `unmapped_provider_fields`-ben vannak; sémamezők, amiknek
+        ebben a szeletben nincs értékük, `unmapped_schema_fields`-ben. Semmi nincs "elfelejtve".
+
+    Az Instance és a Subnet kapcsolata NEM mező, hanem a VNIC-attachment ténye: a modul külön, a host által rögzített olvasásból
+    vezeti le (a korrespondencia-profil `select-unique` szabálya, csak bizonyítottan egy oldalas listából, az elsődleges
+    VNIC-re), és az offline verifier ugyanazt a szabályt alkalmazza. A kapcsolat és a binding két állítás: a binding az objektum
+    azonosítója, a kapcsolat megfigyelt tény.
+  owner: Gabor Zoltan Sinko
+  tags:
+    - provider-correspondence
+    - compute
+    - oracle-cloud
+
+spec:
+  kind: ProviderCorrespondence
+  provider: oracle-cloud
+  canonical: "cic:compute:ComputeResourceOracleCloud@v0.1.dev"
+  provider_resources:
+    - core.Instance
+
+  observed_input:
+    effective_config: "a módosítható/létrehozáskor megadott mezők, ahogy a GetInstance visszaadja (shape, displayName, ...)"
+    state: "provider-számított mezők (id, lifecycleState, timeCreated, ...)"
+    coverage: "OCI-útvonal -> observed|absent|unobserved|unknown (pl. /availabilityDomain)"
+
+  mappings:
+
+    - target: config_surface.availability_zone
+      kind: direct
+      rule: direct
+      source: {side: effective_config, field: availabilityDomain}
+      coverage_from: /availabilityDomain
+      note: az OCI availabilityDomain (create-only). A hiány authoritatív `absent`-sége szolgáltatói szabály dolga (gaps[instance-coverage-rules]).
+
+    - target: config_surface.os_image
+      kind: direct
+      rule: direct
+      source: {side: effective_config, field: imageId}
+      coverage_from: /imageId
+      note: az OCI imageId OCID; a séma "platform-specifikus alias vagy ID"-ként engedi. A sourceDetails.imageId nem kerül külön képzésre.
+
+    - target: config_surface.tags
+      kind: transform
+      rule: map_to_list
+      source: {side: effective_config, field: freeformTags}
+      key_field: key
+      value_field: value
+      coverage_from: /freeformTags
+      coverage_elements:
+        template: "/tags/{key=<key>}/value"
+        intent_field: tags
+        intent_key: key
+      note: freeformTags (map) -> [{key, value}] kulcs szerint rendezve. A definedTags ebben a szeletben nincs leképezve.
+
+    - target: config_surface.cpu_cores
+      kind: composition
+      note: az OCI shapeConfig.ocpus (flexibilis shape-nél). Beágyazott mező, rule nem fejezi ki; lásd gaps[sizing-composition].
+
+    - target: config_surface.memory_mb
+      kind: composition
+      note: az OCI shapeConfig.memoryInGBs GB-ban; a séma MB-ot kér, a váltás nem rule. Lásd gaps[sizing-composition].
+
+    - target: config_surface.disk_gb
+      kind: composition
+      note: az OCI sourceDetails.bootVolumeSizeInGBs; beágyazott. Lásd gaps[sizing-composition].
+
+    - target: config_surface.network_interfaces
+      kind: composition
+      note: a VNIC-attachmentekből és a VNIC-ekből állna össze; ebben a szeletben csak a primary VNIC subnetje van levezetve (gaps[subnet-relation]), nem a teljes lista.
+
+    - target: config_surface.spot
+      kind: composition
+      note: az OCI preemptibleInstanceConfig jelenléte; a bool-from-nonempty szabály nincs a szókészletben. Lásd gaps[spot-composition].
+
+    - target: state_surface.power_state
+      kind: transform
+      rule: value_map
+      source: {side: state, field: lifecycleState}
+      value_map:
+        PROVISIONING: starting
+        STARTING: starting
+        RUNNING: running
+        STOPPING: stopping
+        STOPPED: stopped
+        TERMINATING: terminated
+        TERMINATED: terminated
+      default: unknown
+      note: >
+        kisbetűs séma-enum <- nagybetűs OCI-érték. A séma `terminated` jelentése "törlés folyamatban, az objektum még létezik",
+        ezért a TERMINATING és a TERMINATED ugyanarra képződik: a kettő különbsége (a TERMINATED a lezárás feltétele a Relay
+        oldalán) ebből a mezőből nem olvasható. MOVING és CREATING_IMAGE: nincs megfelelő enum-érték, ezért `unknown`.
+
+    - target: state_surface.provider_id
+      kind: direct
+      rule: direct
+      source: {side: state, field: id}
+      coverage_from: /id
+      note: az Instance OCID-ja. A binding_surface `id` kulcsa ugyanez; a binding az azonosító, nem az állapot.
+
+  unmapped_schema_fields:
+    - config_surface.cpu_cores
+    - config_surface.memory_mb
+    - config_surface.disk_gb
+    - config_surface.network_interfaces
+    - config_surface.spot
+    - state_surface.ip_addresses
+    - state_surface.uptime_seconds
+    - state_surface.cpu_cores_actual
+    - state_surface.memory_mb_actual
+    - state_surface.disk_gb_actual
+    - state_surface.cpu_usage_pct
+    - state_surface.memory_usage_mb
+    - state_surface.hardware_health
+    - state_surface.cpu_temperature_celsius
+    - state_surface.spot_interrupted
+
+  unmapped_provider_fields:
+    - {field: agentConfig, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: availabilityConfig, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: capacityReservationId, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: clusterPlacementGroupId, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: compartmentId, note: "nincs sémamező; OCI-n kötelező a létrehozáskor és a megfigyelés hatóköre. Lásd gaps[compartment-and-display-name]"}
+    - {field: computeClusterId, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: createVnicDetails, note: "a primary VNIC létrehozási adatai (subnetId, publikus IP); a network_interfaces forrása, composition. Lásd gaps[subnet-relation]"}
+    - {field: dedicatedVmHostId, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: definedTags, note: "névtér.kulcs szerkezetű címkék; a sémában csak a szabad címke (tags) van"}
+    - {field: displayName, note: "nincs sémamező; az egyetlen ember által olvasható név. Lásd gaps[compartment-and-display-name]"}
+    - {field: extendedMetadata, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: faultDomain, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: hostnameLabel, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: instanceConfigurationId, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: instanceOptions, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: ipxeScript, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: isAIEnterpriseEnabled, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: isCrossNumaNode, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: isPvEncryptionInTransitEnabled, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: launchMode, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: launchOptions, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: launchVolumeAttachments, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: licensingConfigs, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: metadata, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: placementConstraintDetails, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: platformConfig, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: preemptibleInstanceConfig, note: "a spot mező forrása (composition). Lásd gaps[spot-composition]"}
+    - {field: region, note: "a realization context része (a logical_id `location` kulcsa), nem Instance-mező"}
+    - {field: securityAttributes, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: securityAttributesState, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: shape, note: "a példány alakja (pl. VM.Standard.E4.Flex); a cpu_cores/memory_mb forrásának egyik tagja, nincs önálló sémamező. Lásd gaps[sizing-composition]"}
+    - {field: shapeConfig, note: "ocpus / memoryInGBs / baselineOcpuUtilization: a cpu_cores és a memory_mb forrása (composition, egység-váltás). Lásd gaps[sizing-composition]"}
+    - {field: sourceDetails, note: "bootVolumeSizeInGBs (a disk_gb forrása) és imageId; beágyazott, composition. Lásd gaps[sizing-composition]"}
+    - {field: subnetId, note: "NEM az Instance állapota: a VNIC-attachmentből, külön olvasással és a modul korrespondencia-profiljával levezetett kapcsolat (a Relay verifier ugyanazt a szabályt alkalmazza a rögzített listára). Nincs sémamező. Lásd gaps[subnet-relation]"}
+    - {field: systemTags, note: "provider-számított címkék"}
+    - {field: timeCreated, note: "audit-mező, nem konfiguráció"}
+    - {field: timeMaintenanceRebootDue, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+    - {field: updateOperationConstraint, note: "az OCI Instance mezője, amelynek nincs sémamezője a ComputeResourceOracleCloud v0.1.dev-ben; a megfigyelés és a szándék nem hasonlítja"}
+
+  gaps:
+    - id: sizing-composition
+      what: >
+        A cpu_cores, a memory_mb és a disk_gb az OCI-n beágyazott mezőkből (shapeConfig, sourceDetails) áll össze, a memória GB-ban.
+        A szókészletnek nincs beágyazott útvonal- és mértékegység-szabálya, ezért a három mező nem képződik rule-lal.
+      proposal: "Beágyazott útvonal (`source.path`) és `scale` szabály a szókészletben, tesztelt új szabályként; addig composition."
+    - id: subnet-relation
+      what: >
+        Az Instance subnetje az OCI-n a VNIC-attachmentben él, nem a GetInstance válaszában; a séma `network_interfaces` mezője
+        a teljes interfész-listát kérné. A szeletben csak a primary VNIC subnetje van levezetve (a modul korrespondencia-profilja),
+        az is csak bizonyítottan egy oldalas listából.
+      proposal: "Külön séma-mező a primary VNIC subnetjére, vagy a network_interfaces teljes leképezése több olvasásból; külön tulajdonosi döntés."
+    - id: spot-composition
+      what: "A spot a preemptibleInstanceConfig jelenlétéből adódna; a szókészletben nincs jelenlét-szabály."
+      proposal: "`bool-from-nonempty` szabály a szókészletben, tesztelt új szabályként."
+    - id: compartment-and-display-name
+      what: >
+        A compartmentId kötelező, a displayName az ember által olvasható név; a sémának egyik sincs config mezője, így a szándék
+        nem tudja kifejezni, és a megfigyelés sem hasonlítható hozzá.
+      proposal: "Új sémaverzió `compartment_id` és `display_name` config mezőkkel."
+    - id: power-state-terminating
+      what: "A TERMINATING és a TERMINATED a séma `terminated` értékére képződik; a lezárás feltételét (TERMINATED vagy hiány) a host olvasása adja, nem ez a mező."
+      proposal: "Új sémaverzió külön `terminating` taggal."
+    - id: instance-coverage-rules
+      what: >
+        A megfigyelés `absent` levezetése szolgáltatói szabályokon áll; az Instance hiányzó mezői (availabilityDomain, tags)
+        ezért `unobserved`/`unknown` maradnak, nem `absent`.
+      proposal: "Szabályok a cic:compute:instance Kindra a modul és a Relay oldalán, mérés után."
+    - id: no-instance-fixture
+      what: >
+        Nincs valós GetInstance-válaszból vett fixture, ezért a leképezés viselkedését valós válasz ellen nem futtattuk; a teszt a
+        szerkezetet és a sémához való illeszkedést ellenőrzi, a viselkedést csak szintetikus bemenettel.
+      proposal: "Fixture a valós, aláírt megfigyelésből, a tulajdonos által megnyitott evidencia-tárból, külön engedéllyel."
+    - id: unsigned-schema
+      what: "A sémának nincs aláírt kiadása (munkapéldány); a megfeleltetés a munkapéldányhoz illeszkedik."
+      proposal: "Kiadás vágása és aláírása a tulajdonos külön döntésére; utána a `canonical` verziója és a teszt sémaútvonala frissül."
