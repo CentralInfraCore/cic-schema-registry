@@ -300,3 +300,61 @@ def test_load_refuses_a_file_that_is_not_a_correspondence(tmp_path):
     other.write_text("- a\n- b\n", encoding="utf-8")
     with pytest.raises(cor.CorrespondenceError):
         cor.load(other)
+
+
+# --- invert: a provider flag with the opposite polarity ---------------------------------
+
+
+def test_invert_negates_a_real_boolean():
+    m = {"target": "config_surface.public_access", "rule": "invert"}
+    assert cor._apply_rule(m, True) is False
+    assert cor._apply_rule(m, False) is True
+
+
+@pytest.mark.parametrize("value", [0, 1, "true", "false", None, [], {}, 1.0])
+def test_invert_refuses_what_is_not_a_boolean(value):
+    m = {"target": "config_surface.public_access", "rule": "invert"}
+    with pytest.raises(cor.CorrespondenceError):
+        cor._apply_rule(m, value)
+
+
+def test_invert_is_a_known_rule_and_needs_a_source(doc):
+    ok = copy.deepcopy(doc)
+    ok["spec"]["mappings"].append(
+        {
+            "target": "config_surface.some_flag",
+            "rule": "invert",
+            "source": {"side": "effective_config", "field": "someFlag"},
+            "coverage_from": "/someFlag",
+        }
+    )
+    assert cor.check_structure(ok) == []
+    bad = copy.deepcopy(ok)
+    del bad["spec"]["mappings"][-1]["source"]
+    assert any("bad source" in p for p in cor.check_structure(bad))
+
+
+def test_an_inverted_value_gets_the_coverage_of_its_source(doc):
+    """A mapping never improves the coverage: the inverted field has the coverage of the flag it came from."""
+    inv = copy.deepcopy(doc)
+    inv["spec"]["mappings"] = [
+        {
+            "target": "config_surface.public_access",
+            "rule": "invert",
+            "source": {"side": "effective_config", "field": "prohibitPublicIpOnVnic"},
+            "coverage_from": "/prohibitPublicIpOnVnic",
+        }
+    ]
+    observed = {
+        "effective_config": {"prohibitPublicIpOnVnic": True},
+        "state": {},
+        "coverage": {"/prohibitPublicIpOnVnic": "observed"},
+    }
+    out = cor.apply(inv, observed, {}, {"public_access"})
+    assert out["config"] == {"public_access": False}
+    assert out["coverage"] == {"/public_access": "observed"}
+    observed["effective_config"] = {}
+    observed["coverage"] = {"/prohibitPublicIpOnVnic": "unobserved"}
+    out = cor.apply(inv, observed, {}, {"public_access"})
+    assert out["config"] == {}
+    assert out["coverage"] == {"/public_access": "unobserved"}

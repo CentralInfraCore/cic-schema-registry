@@ -15,6 +15,7 @@ The rule vocabulary is deliberately small:
   rest         the list without its first element
   map_to_list  {k: v} -> [{key_field: k, value_field: v}], sorted by key
   value_map    a string through a table; what the table does not know becomes `default`
+  invert       a boolean to its negation (a provider flag with the opposite polarity)
 
 Everything is a pure function of its arguments. The coverage of a registry field is the
 coverage of its source path, unchanged: a mapping never improves what was observed, and a
@@ -29,7 +30,7 @@ from typing import Any
 
 import yaml
 
-RULES = ("direct", "first", "rest", "map_to_list", "value_map")
+RULES = ("direct", "first", "rest", "map_to_list", "value_map", "invert")
 SIDES = ("effective_config", "state")
 COVERAGE = ("observed", "absent", "unobserved", "unknown")
 
@@ -96,7 +97,8 @@ def check_structure(doc: dict[str, Any]) -> list[str]:
 def _apply_rule(m: dict[str, Any], value: Any) -> Any:
     """Apply a mapping's rule to a provider value: ``direct`` keeps it, ``first`` /
     ``rest`` take the head / tail of a non-empty list, ``map_to_list`` turns a map into
-    a list, ``value_map`` translates a string (falling back to the mapping's default).
+    a list, ``value_map`` translates a string (falling back to the mapping's default),
+    ``invert`` negates a real boolean.
     CorrespondenceError for an unknown rule or a value of the wrong shape.
     """
     rule = m["rule"]
@@ -117,6 +119,12 @@ def _apply_rule(m: dict[str, Any], value: Any) -> Any:
     if rule == "value_map":
         default = m.get("default", "unknown")
         return m["value_map"].get(value, default) if isinstance(value, str) else default
+    if rule == "invert":
+        # a value that is not a real boolean is refused, never coerced: 0, 1, "false" and None
+        # have no defined negation here, and a made-up polarity would be a made-up observation
+        if not isinstance(value, bool):
+            raise CorrespondenceError("%s: invert of a non-boolean" % m["target"])
+        return not value
     raise CorrespondenceError("%s: unknown rule %r" % (m["target"], rule))
 
 
