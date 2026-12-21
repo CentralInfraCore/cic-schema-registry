@@ -78,7 +78,14 @@ def _observed(**kw):
     return out
 
 
-EMIT = {"cidr_block", "availability_zone", "public_access", "dns_label", "tags", "network_space_ref"}
+EMIT = {
+    "cidr_block",
+    "availability_zone",
+    "public_access",
+    "dns_label",
+    "tags",
+    "network_space_ref",
+}
 INTENT = {"tags": [{"key": "env"}, {"key": "team"}]}
 
 
@@ -230,7 +237,9 @@ def test_every_value_of_the_lifecycle_table_is_in_the_schema_enum(doc):
         if node["name"] == "lifecycle_state":
             enum = set(node["contract"][0]["expression"])
     table = next(
-        m for m in doc["spec"]["mappings"] if m["target"] == "state_surface.lifecycle_state"
+        m
+        for m in doc["spec"]["mappings"]
+        if m["target"] == "state_surface.lifecycle_state"
     )
     assert set(table["value_map"].values()) <= enum
     assert table["default"] in enum

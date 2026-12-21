@@ -18,7 +18,13 @@ ROOT = Path(__file__).resolve().parents[3]
 DIR = ROOT / "providers" / "oracle-cloud" / "compute" / "compute-resource"
 CORRESPONDENCE = DIR / "compute-resource.correspondence.yaml"
 SCHEMA = DIR / "compute-resource.yaml"
-BASE = ROOT / "general" / "compute" / "compute-resource" / "compute-resource.v0.2.7-src2026.yaml"
+BASE = (
+    ROOT
+    / "general"
+    / "compute"
+    / "compute-resource"
+    / "compute-resource.v0.2.7-src2026.yaml"
+)
 
 # The configuration and state members of the Oracle module's core/instance schema (cic-module-oracle-cloud, module/schemas/core/instance.json),
 # config and state together. Vendored so that a member the module reports cannot be dropped silently.
@@ -80,9 +86,18 @@ def _schema():
 
 def _observed(**kw):
     out = {
-        "effective_config": {"availabilityDomain": "AD-1", "imageId": "ocid1.image.oc1..aaaa", "freeformTags": {"team": "ops", "env": "prod"}},
+        "effective_config": {
+            "availabilityDomain": "AD-1",
+            "imageId": "ocid1.image.oc1..aaaa",
+            "freeformTags": {"team": "ops", "env": "prod"},
+        },
         "state": {"lifecycleState": "RUNNING", "id": "ocid1.instance.oc1..aaaa"},
-        "coverage": {"/availabilityDomain": "observed", "/imageId": "observed", "/freeformTags": "observed", "/id": "observed"},
+        "coverage": {
+            "/availabilityDomain": "observed",
+            "/imageId": "observed",
+            "/freeformTags": "observed",
+            "/id": "observed",
+        },
     }
     for k, v in kw.items():
         out[k] = v
@@ -102,13 +117,21 @@ def test_the_schema_restates_its_base_without_narrowing():
 def test_a_dropped_base_field_is_a_violation():
     base = yaml.safe_load(BASE.read_text(encoding="utf-8"))
     broken = _schema()
-    broken["spec"]["config_surface"]["nodes"] = [n for n in broken["spec"]["config_surface"]["nodes"] if n["name"] != "disk_gb"]
-    assert coverage.check_coverage(base, broken, major_bump=False).violations, "dropping a base field must be caught"
+    broken["spec"]["config_surface"]["nodes"] = [
+        n for n in broken["spec"]["config_surface"]["nodes"] if n["name"] != "disk_gb"
+    ]
+    assert coverage.check_coverage(
+        base, broken, major_bump=False
+    ).violations, "dropping a base field must be caught"
 
 
 def test_the_schema_names_its_base_and_resource():
     s = _schema()["spec"]
-    assert s["base"]["ref"] == "cic:compute:ComputeResource@v0.2.7" == s["identity"]["base"]
+    assert (
+        s["base"]["ref"]
+        == "cic:compute:ComputeResource@v0.2.7"
+        == s["identity"]["base"]
+    )
     assert s["provider_resources"] == ["core.Instance"]
     assert s["identity"]["kind"] == "ComputeResourceOracleCloud"
 
@@ -138,23 +161,33 @@ def test_a_field_declared_unmapped_has_no_rule(doc):
 
 def test_the_correspondence_names_the_schema_it_belongs_to(doc):
     ident = _schema()["spec"]["identity"]
-    assert doc["spec"]["canonical"] == "%s:%s@%s" % (ident["namespace"], ident["kind"], ident["version"])
+    assert doc["spec"]["canonical"] == "%s:%s@%s" % (
+        ident["namespace"],
+        ident["kind"],
+        ident["version"],
+    )
     assert doc["spec"]["provider_resources"] == _schema()["spec"]["provider_resources"]
 
 
 def test_every_member_the_module_reports_is_mapped_or_declared(doc):
     mapped = {m["source"]["field"] for m in doc["spec"]["mappings"] if "source" in m}
     declared = {f["field"] for f in doc["spec"]["unmapped_provider_fields"]}
-    assert MODULE_INSTANCE_MEMBERS <= mapped | declared, sorted(MODULE_INSTANCE_MEMBERS - mapped - declared)
+    assert MODULE_INSTANCE_MEMBERS <= mapped | declared, sorted(
+        MODULE_INSTANCE_MEMBERS - mapped - declared
+    )
     assert not (mapped & declared), sorted(mapped & declared)
-    assert declared <= MODULE_INSTANCE_MEMBERS, sorted(declared - MODULE_INSTANCE_MEMBERS)
+    assert declared <= MODULE_INSTANCE_MEMBERS, sorted(
+        declared - MODULE_INSTANCE_MEMBERS
+    )
 
 
 def test_the_subnet_relation_is_declared_not_mapped_as_an_instance_field(doc):
     """The instance's subnet is a VNIC-attachment fact, not a field of the instance: it is declared as such and given no value rule here."""
     declared = {f["field"]: f["note"] for f in doc["spec"]["unmapped_provider_fields"]}
     assert "VNIC" in declared["subnetId"]
-    assert not any(m.get("source", {}).get("field") == "subnetId" for m in doc["spec"]["mappings"])
+    assert not any(
+        m.get("source", {}).get("field") == "subnetId" for m in doc["spec"]["mappings"]
+    )
 
 
 def test_the_known_gaps_are_recorded(doc):
@@ -184,7 +217,16 @@ def test_every_gap_a_note_points_to_exists(doc):
 
 # --- the rules on a synthetic OCI-side input --------------------------------------------
 
-EMIT = {"availability_zone", "os_image", "tags", "cpu_cores", "memory_mb", "disk_gb", "network_interfaces", "spot"}
+EMIT = {
+    "availability_zone",
+    "os_image",
+    "tags",
+    "cpu_cores",
+    "memory_mb",
+    "disk_gb",
+    "network_interfaces",
+    "spot",
+}
 INTENT = {"tags": [{"key": "env"}, {"key": "team"}]}
 
 
@@ -192,7 +234,10 @@ def test_the_mapped_fields_get_their_values_and_coverage(doc):
     out = cor.apply(doc, _observed(), INTENT, EMIT)
     assert out["config"]["availability_zone"] == "AD-1"
     assert out["config"]["os_image"] == "ocid1.image.oc1..aaaa"
-    assert out["config"]["tags"] == [{"key": "env", "value": "prod"}, {"key": "team", "value": "ops"}]
+    assert out["config"]["tags"] == [
+        {"key": "env", "value": "prod"},
+        {"key": "team", "value": "ops"},
+    ]
     assert out["coverage"]["/tags/{key=env}/value"] == "observed"
     assert out["state"]["power_state"] == "running"
     assert out["state"]["provider_id"] == "ocid1.instance.oc1..aaaa"
@@ -215,14 +260,24 @@ def test_the_mapped_fields_get_their_values_and_coverage(doc):
     ],
 )
 def test_the_lifecycle_table_has_no_silent_default(doc, oci, expected):
-    out = cor.apply(doc, _observed(state={"lifecycleState": oci, "id": "x"}), INTENT, EMIT)
+    out = cor.apply(
+        doc, _observed(state={"lifecycleState": oci, "id": "x"}), INTENT, EMIT
+    )
     assert out["state"]["power_state"] == expected
 
 
 def test_every_value_of_the_lifecycle_table_is_in_the_schema_enum(doc):
     nodes = {n["name"]: n for n in _schema()["spec"]["state_surface"]["nodes"]}
-    enum = set(next(c["expression"] for c in nodes["power_state"]["contract"] if c["type"] == "enum"))
-    table = next(m for m in doc["spec"]["mappings"] if m["target"] == "state_surface.power_state")
+    enum = set(
+        next(
+            c["expression"]
+            for c in nodes["power_state"]["contract"]
+            if c["type"] == "enum"
+        )
+    )
+    table = next(
+        m for m in doc["spec"]["mappings"] if m["target"] == "state_surface.power_state"
+    )
     assert set(table["value_map"].values()) <= enum
     assert table["default"] in enum
 
