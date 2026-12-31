@@ -135,7 +135,43 @@ spec:
           description: |
             A cryptographic signature of the metadata block  \
             (excluding 'checksum' and 'sign' fields).
+        behavior_change:
+          type: string
+          enum:
+            - permission-narrowing
+          description: |
+            Marks a release as a security-fix PATCH that narrows a wrongly too wide
+            permission back to the documented intent (the registry's security-fix
+            exception, tools/registrylib/policy_change.py). Optional for every
+            ordinary release; it is required, together with `security_finding`, when
+            the exception is applied.
+        security_finding:
+          type: object
+          description: |
+            Reference to the accepted SecurityFinding that supplies the documented
+            intent of a security-fix release: its identifier and the sha256 of the
+            finding file's raw bytes. Optional for every ordinary release; required,
+            together with `behavior_change`, when the exception is applied.
+          required:
+            - id
+            - digest
+          properties:
+            id:
+              type: string
+              description: "The finding identifier (e.g. REG-2026-001)."
+              pattern: '^[A-Z][A-Z0-9]*-[0-9]{4}-[0-9]{3,}$'
+            digest:
+              type: string
+              description: "sha256 of the finding file's raw bytes, as sha256:<64 hex>."
+              pattern: '^sha256:[0-9a-f]{64}$'
+          additionalProperties: false
       additionalProperties: false
+      # The two security-fix marking fields only make sense together.
+      dependencies:
+        behavior_change:
+          - security_finding
+        security_finding:
+          - behavior_change
       # Base requirements for all versions
       required:
         - name
