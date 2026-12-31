@@ -89,12 +89,45 @@ make registry.validate   # base-chain coverage + verzió-evolúció — valódi,
 |---|---|---|
 | Repó bootstrap (`base` remote, `schema-registry@0.1.0` merge) | **defined** | |
 | `general/`/`standards/`/`providers/` könyvtárstruktúra | **defined** | |
-| Séma-tartalom migrálása (kernel + 5 domain, 26 fájl) | **defined** | `cic-primitives`/`cic-compute`/`cic-storage`/`cic-kubernetes`/`cic-network`/`cic-yang`-ból; forrás-repók archiválva; `providers/` még üres |
+| Séma-tartalom (`general/`, `standards/`, `providers/`) | **defined**, a `main` ágon | 90 release-blokkos rekord (2026-12-05, `bc87596`): `general/` 40, `standards/` 48, `providers/` 2 (`oracle-cloud` NetworkSpace és Subnet). A kernel és az öt domain forrás-repói archiválva |
 | `tools/registrylib/` (base-chain coverage, verzió-evolúció, kernel-identitás feloldás) + `registry_validate.py` CLI | **defined** | additív az örökölt `compiler.py`/`infra.py`-hoz, azt NEM helyettesíti; a jelenlegi corpuson 0 verzióátmenet fut le; az 5 domain-kompozíció `base:`-je pontos verzióra pin-el és fel is oldódik a kernel bundle-be, de a kernel `slots`/`fields`-alapú (nem surface node-lista), így a mezőkompatibilitás ellene EXPLICIT SKIPPED, nem lefutó check — lásd alul |
 | Örökölt `tools/compiler.py validate` (`run_validation()`) | **not implemented** | placeholder — betölt és logol, nem validál érdemben |
-| Fájlonkénti aláírás (`registry_sign.py` + `signing.py` + `vault-mtls-client`) | **defined**, élő teszttel bizonyítva | **de a 26 migrált fájl közül 1 van aláírva** (a `cic-primitives` bundle eredeti, forrásból hozott aláírása) — a `registry_sign.py` a másik 25-re még nem lett lefuttatva |
+| Fájlonkénti aláírás (`registry_sign.py` + `signing.py` + `vault-mtls-client`) | **defined**, élő teszttel bizonyítva | 89 fájlonkénti rekord és 1 envelope-2 kernel bundle; mind a 90 belsőleg konzisztens és kriptográfiailag helyes (lásd lent). **Elfogadott bizalmi horgony szerinti admisszió nincs** |
 | `renovate.json` egyedi manager a `base:`/`reference_target:` pin-ekhez | **not implemented** | |
 | CI (`.github/workflows/ci.yml`) a registry-specifikus szabályokra | **defined** | `make validate` + `make registry.validate` (`--min-schemas=20` küszöbbel) most már lépés a workflow-ban — de a trigger továbbra is csak `main`/`master`-re irányuló push/PR, `devel`-en nem fut le |
+
+### Aláírás-ellenőrzés (2026-12-05, `main@bc87596`, csak olvasás)
+
+Két külön módszer, két külön eredmény; a számok nem adhatók össze azonos erősségű állításként.
+
+**A) 89 fájlonkénti rekord** — a `tools/registrylib/verify.py` és egy tőle külön megírt ellenőrzés:
+
+| Mit számol | Eredmény |
+|---|---:|
+| release-blokkal rendelkező, fájlonkénti rekord | 89 |
+| tartalmilag integráns (a `build_hash` egyezik) | 89 |
+| kriptográfiailag helyes szerzői aláírás (a fájlban hordozott tanúsítvánnyal) | 89 |
+| helyes ellenjegyzés, az ellenjegyző tanúsítványa a **fájlban hordozott** gyökérig láncolva | 89 |
+
+**B) 1 envelope-2 kernel bundle** (`general/primitives/cic-primitives/cic-primitives.v0.2.0-src2026.yaml`) — a fenti
+ellenőrzők ezt a formát nem kezelik; a `cic-primitives` `tools/compiler.py verify-release` parancsa:
+
+- a `primitives/@v0.2.0` tag fáján (`960ee0f`; a tag `release/cic-primitives-v0.2.0.yaml` fájlja bájtra azonos a bundle-lel):
+  séma, `build_hash`, 13 forrásfájl `meta_hash`-e, release-aláírás, fejlesztői vállalás aláírása, CIC ellenjegyzés a
+  `build_hash` felett, az ellenjegyző tanúsítványa a bundle-ben hordozott gyökérig: **rendben**;
+- az eredmény **belső konzisztencia**: külső bizalmi horgony nem volt megadva, és a fejlesztői vállalás nem a bundle
+  része, hanem a mellette utazó `commitment.yaml`; `--strict` módban a parancs emiatt **elutasít**;
+- a mai `devel` fáján (`3a9412a`) 13 forrásfájlból 5 `meta_hash`-e eltér (a források a kiadás óta változtak): nem strict
+  módban figyelmeztetés.
+
+**Mindkét csoportra:** az elfogadott bizalmi policy szerinti admisszió **nem minősíthető** (a Root CA elfogadása HOLD).
+**Nem ellenőrzött:** a szerzői tanúsítvány kibocsátói lánca külső horgonyig, a visszavonás, az aláírás időpontja (az
+időbélyeg aláíratlan). A 89 fájlonkénti rekord szerzői tanúsítványa **2026-12-31-én lejár**. A belső konzisztencia nem
+bizalom: külső horgony nélkül minden tanúsítvány önállítás.
+
+Integrációs mérés: a két publikált NetworkSpace séma (`9560122`) a 2026-12-05-i technológiai PoC baseline része,
+**szintetikus** bizalmi környezetben
+([cic-factory baseline](https://github.com/CentralInfraCore/cic-factory/tree/main/docs/poc-baseline-2026-12-05)).
 
 **Ismert, dokumentált rések a `registry_validate.py`-ban** (mind reprodukálva,
 lásd `CLAUDE.md` "Jelenlegi, valódi állapot"):
